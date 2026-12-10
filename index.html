@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Focus</title>
+<meta name="claude:search" content="A personal focus and habit app: set monthly goals and fixed daily routines, lock the month, then press start on pre-set timers each day. Tracks hours done and left, spreads missed time over the next days, warns after two misses in a row, and has an inbox with a daily flex slot and a nightly review. Clean, minimal, white and ink with one blue accent; works like a time-blocking planner crossed with a habit tracker.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm, private, a little strict — a tool you open twice a day.
+   IDEA: a pre-printed daily log sheet; the month is ruled in ink, today is filled in.
+   PICTURE: the live session — one huge clock and one bar — is the hero.
+   COLOUR and TYPE: paper white / ink, one cobalt accent, red only for "don't miss twice"; Instrument Sans, tabular numbers.
+   LAYOUT: one 720px column, sticky tab bar, stacks naturally on a phone. */
+:root{color-scheme:light dark;--bg:light-dark(#fafaf8,#111214);--card:light-dark(#fff,#1a1b1e);--ink:light-dark(#121212,#f1f1ee);--mute:light-dark(#686864,#a2a29c);--line:light-dark(#e5e4df,#2b2c30);--acc:light-dark(#2347f5,#8aa0ff);--accs:light-dark(#e9edff,#1f2440);--bad:light-dark(#c4251c,#ff7a70);--bads:light-dark(#fdecea,#3a1714);--warn:light-dark(#a15c00,#f5b454);--good:light-dark(#0b7a4a,#5fd39d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Instrument Sans",system-ui,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+.wrap{max-width:720px;margin:0 auto;padding:0 max(4vw,16px) 96px}
+h1,h2,h3{margin:0;line-height:1.1;text-wrap:balance}h2{font-size:22px;margin:28px 0 12px}h3{font-size:17px}
+button,input,select,textarea{font:inherit;color:inherit}
+.btn{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:600}
+.btn:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.pri{background:var(--acc);border-color:var(--acc);color:light-dark(#fff,#0d0f1c)}.ghost{background:none}.sm{min-height:36px;padding:0 12px;font-size:14px}
+input,select,textarea{font-size:16px;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 12px;width:100%;min-height:44px}
+.muted{color:var(--mute)}.small{font-size:14px}
+.bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:99px;transition:width .4s}
+.bar.done i{background:var(--good)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 0 8px}
+.top h1{font-size:28px;letter-spacing:-.01em}.top span{color:var(--mute);font-size:14px;white-space:nowrap}
+nav{display:flex;gap:4px;overflow-x:auto;padding-bottom:8px}
+nav button{flex:none;border:0;background:none;min-height:40px;padding:0 14px;border-radius:99px;font-weight:600;color:var(--mute);cursor:pointer}
+nav button[aria-current=true]{background:var(--ink);color:var(--bg)}
+</style>
+<header><div class="wrap" style="padding-bottom:0">
+<div class="top"><h1>Focus</h1><span id="today"></span></div>
+<nav id="tabs"><button data-tab="today">Today</button><button data-tab="month">Month</button><button data-tab="inbox">Inbox</button><button data-tab="review">Review</button></nav>
+</div></header>
+
+<style>
+.hero{margin-top:20px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:clamp(20px,4vw,32px)}
+.hero .lab{font-size:14px;color:var(--mute);font-weight:600}
+.clk{font-size:clamp(56px,15vw,96px);font-weight:600;letter-spacing:-.03em;line-height:1;margin:10px 0 14px}
+.hero h3{font-size:26px;margin-top:6px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.note{background:var(--accs);border-radius:10px;padding:10px 12px;font-size:15px;margin:12px 0}
+.alert{border-radius:14px;padding:14px 16px;margin-top:14px;background:var(--bads);color:var(--bad)}
+.alert b{display:block}.alert .btn{margin-top:10px;border-color:currentColor;color:var(--bad);background:none}
+.amber{color:var(--warn);font-size:14px;font-weight:600}
+.list{display:grid;gap:10px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center}
+.item .bar{grid-column:1/-1}.meta{font-size:14px;color:var(--mute)}
+.chip{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--accs);color:var(--acc);margin-left:6px;white-space:nowrap}
+.tag{font-size:13px;color:var(--mute);margin-top:22px}
+</style>
+<main class="wrap" id="view"></main>
+
+<style>
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;max-width:min(92vw,520px);font-size:15px;opacity:0;pointer-events:none;transition:opacity .3s;z-index:20}
+.toast.on{opacity:1}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:flex-end;justify-content:center;z-index:15}
+.sheet.on{display:flex}.sheet>div{background:var(--card);width:min(720px,100%);border-radius:18px 18px 0 0;padding:22px max(4vw,16px) 28px}
+.f{display:grid;gap:6px;margin:10px 0}.f label{font-size:14px;font-weight:600}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.ed{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:10px 6px;border-bottom:1px solid var(--line);text-align:left}td.n,th.n{text-align:right;white-space:nowrap}
+.check{display:flex;gap:12px;align-items:center}.check input{width:22px;height:22px;min-height:0;flex:none}
+.done-t{text-decoration:line-through;color:var(--mute)}
+@media(max-width:600px){.grid2{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="toast" id="toast" role="status"></div>
+<div class="sheet" id="sheet"><div id="sheetBody"></div></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const pad=n=>String(n).padStart(2,'0');
+const dk=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const T=()=>dk(new Date());
+const add=(k,n)=>{const[y,m,d]=k.split('-').map(Number);return dk(new Date(y,m-1,d+n))};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid=()=>Math.random().toString(36).slice(2,9);
+const fm=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+'h '+pad(m)+'m':m+'m'};
+const clock=s=>{s=Math.max(0,Math.floor(s));return pad(Math.floor(s/3600))+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
+const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const REWARDS=['a guilt-free hour of gaming','your favorite snack','an episode of a show','a walk outside with music','buying that brush pack'];
+
+const sample=()=>({v:1,month:T().slice(0,7),locked:false,lockedAt:null,unlocks:0,flex:60,sample:true,
+ goals:[{id:'g1',name:'Anatomy drawing',hours:30},{id:'g2',name:'Environment painting',hours:20}],
+ routines:[{id:'r1',name:'Anatomy study',min:60,goal:'g1',win:'Before noon',ifthen:'If I finish breakfast, then I open my anatomy reference and draw.'},
+  {id:'r2',name:'Night painting',min:45,goal:'g2',win:'After 8pm',ifthen:'If it is 9pm, then I open Photoshop and paint.'}],
+ inbox:[],log:{},next:{},reviews:{}});
+
+let S=sample(),A=null,tab='today',ref=null,fresh=false,saveT=null,where='this device';
+try{const l=localStorage.getItem('focus.state');if(l)S=JSON.parse(l);const a=localStorage.getItem('focus.active');if(a)A=JSON.parse(a)}catch(e){}
+
+function rollMonth(){const m=T().slice(0,7);if(S.month!==m){S.month=m;S.locked=false;S.lockedAt=null;S.unlocks=0;fresh=true}}
+function save(){S.sample=false;try{localStorage.setItem('focus.state',JSON.stringify(S))}catch(e){}
+ clearTimeout(saveT);saveT=setTimeout(()=>{if(ref)ref.set({json:JSON.stringify(S),at:Date.now()}).catch(()=>{})},800)}
+function saveA(){try{A?localStorage.setItem('focus.active',JSON.stringify(A)):localStorage.removeItem('focus.active')}catch(e){}}
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('on'),4200)}
+
+const R=id=>S.routines.find(r=>r.id===id);
+const live=()=>A?A.acc+(A.paused?0:(Date.now()-A.start)/1000):0;
+const secs=(day,rid)=>((S.log[day]||{})[rid]||0)+(A&&A.rid===rid&&day===T()?live():0);
+const from=()=>S.locked&&S.lockedAt?S.lockedAt:T();
+function deficit(r){let d=0;for(let k=from();k<T();k=add(k,1))d+=r.min*60-secs(k,r.id);return Math.max(0,d)}
+const catchup=r=>Math.min(1800,Math.ceil(deficit(r)/3/60)*60);
+const target=r=>r.min*60+catchup(r);
+function miss(r){if(!S.locked)return'';const y=add(T(),-1),y2=add(T(),-2);if(y<from())return'';
+ const m1=secs(y,r.id)===0,m2=y2>=from()&&secs(y2,r.id)===0;return m1&&m2?'twice':m1?'once':''}
+function streak(r){let n=0;for(let k=add(T(),-1);k>=from()&&secs(k,r.id)>=r.min*60;k=add(k,-1))n++;return n+(secs(T(),r.id)>=r.min*60?1:0)}
+function goalDone(g){let s=0;for(const day in S.log)if(day.startsWith(S.month))for(const r of S.routines)if(r.goal===g.id)s+=(S.log[day][r.id]||0);
+ if(A){const r=R(A.rid);if(r&&r.goal===g.id)s+=live()}return s}
+const daysLeft=()=>{const[y,m]=S.month.split('-').map(Number);return new Date(y,m,0).getDate()-new Date().getDate()+1};
+const pct=(a,b)=>Math.min(100,b?a/b*100:0).toFixed(1)+'%';
+
+function render(){
+ rollMonth();const d=new Date();$('#today').textContent=d.toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});
+ document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===tab));
+ $('#view').innerHTML={today:vToday,month:vMonth,inbox:vInbox,review:vReview}[tab]();
+}
+
+function vToday(){
+ let h='';
+ if(!S.locked)h+=`<div class="alert" style="background:var(--accs);color:var(--acc)"><b>${fresh?'Fresh start. ':''}Plan ${MONTHS[+S.month.slice(5)-1]} and lock it.</b>Your routines are not locked yet, so missed time isn't tracked.<br><button class="btn" data-a="go" data-id="month">Plan the month</button></div>`;
+ for(const r of S.routines){const m=miss(r);if(m==='twice')h+=`<div class="alert"><b>Don't miss twice: ${esc(r.name)} was skipped 2 days in a row.</b>Do the 2-minute version right now. Starting is the whole job.<br><button class="btn" data-a="start2" data-id="${r.id}">Start 2 minutes</button></div>`}
+ if(A){const r=R(A.rid)||{name:'Session',min:0};const sess=live();
+  h+=`<section class="hero"><div class="lab" id="hlab">${A.paused?'Paused':'In session'}${A.two?' · 2-minute start':''}</div><h3>${esc(r.name)}</h3>
+  <div class="clk" id="clk">${clock(sess)}</div>
+  <div class="bar" id="hbar"><i style="width:${pct(secs(T(),r.id),target(r))}"></i></div>
+  <p class="muted small" id="hsub">${fm(secs(T(),r.id))} of ${fm(target(r))} today</p>
+  <div class="note" id="hnote">${noteFor(sess)}</div>
+  <div class="row"><button class="btn pri" data-a="${A.paused?'resume':'pause'}">${A.paused?'Resume':'Pause'}</button><button class="btn" data-a="stop">Stop and log</button></div></section>`}
+ else{const nx=S.routines.find(r=>secs(T(),r.id)<target(r));
+  h+=nx?`<section class="hero"><div class="lab">Up next · ${esc(nx.win||'Today')}</div><h3>${esc(nx.name)}</h3>
+  <div class="clk">${clock(Math.max(0,target(nx)-secs(T(),nx.id)))}</div>
+  ${nx.ifthen?`<p class="muted" style="margin:0 0 6px">${esc(nx.ifthen)}</p>`:''}
+  ${S.next[nx.id]?`<div class="note">Start with: ${esc(S.next[nx.id])}</div>`:''}
+  <div class="row"><button class="btn pri" data-a="start" data-id="${nx.id}" style="min-width:140px">Start</button><button class="btn ghost" data-a="start2" data-id="${nx.id}">Just 2 minutes</button></div></section>`
+  :`<section class="hero"><div class="lab">Today</div><h3>All routines done.</h3><p class="muted">That's a vote for the person you're becoming. Do your night review, then rest.</p><button class="btn" data-a="go" data-id="review">Night review</button></section>`}
+ h+=`<h2>Routines</h2><div class="list">`;
+ for(const r of S.routines){const s=secs(T(),r.id),t=target(r),c=catchup(r),m=miss(r),st=streak(r);
+  h+=`<div class="item"><div><h3>${esc(r.name)}${c?`<span class="chip">+${fm(c)} catch-up</span>`:''}</h3>
+  <div class="meta">${fm(s)} / ${fm(t)} · ${esc(r.win||'Any time')}${st?` · ${st}-day streak`:''}</div>
+  ${m==='once'?'<div class="amber">Missed yesterday. Never miss twice.</div>':''}</div>
+  ${A&&A.rid===r.id?'<span class="meta">Running</span>':s>=t?'<span class="meta" style="color:var(--good);font-weight:600">Done</span>':`<button class="btn sm" data-a="start" data-id="${r.id}">Start</button>`}
+  <div class="bar${s>=t?' done':''}"><i style="width:${pct(s,t)}"></i></div></div>`}
+ if(!S.routines.length)h+=`<p class="muted">No routines yet. Add them in Month.</p>`;
+ const tod=S.inbox.filter(i=>i.day===T());
+ h+=`</div><h2>Flex slot</h2><p class="muted small" style="margin-top:-6px">${fm(tod.reduce((a,i)=>a+i.min*60,0))} of ${fm(S.flex*60)} used. New things go here, not into your routines.</p><div class="list">${tod.map(itemRow).join('')||'<p class="muted">Nothing extra today.</p>'}</div>`;
+ if(S.sample)h+=`<p class="tag">Sample goals and routines are shown. Change them in Month; nothing is saved until you act.</p>`;
+ return h}
+function noteFor(s){if(A&&A.paused)return'Resume within 5 minutes, or the session ends. Time before the pause still counts.';
+ if(A&&A.two&&s<120)return'Just two minutes. You can stop after that, but you probably won\'t.';
+ if(s<600)return'The first 10 minutes always feel bad. That\'s normal. Keep going.';
+ if(s>=4800)return'Almost 90 minutes. The session will end soon for a 15-minute break.';return'You\'re in it. Phone stays away.'}
+const itemRow=i=>`<div class="item"><label class="check"><input type="checkbox" data-a="tick" data-id="${i.id}" ${i.done?'checked':''}><span class="${i.done?'done-t':''}">${esc(i.text)} <span class="muted small">· ${i.min}m</span></span></label><button class="btn sm ghost" data-a="del" data-id="${i.id}" aria-label="Delete">✕</button></div>`;
+
+function vMonth(){
+ const mn=MONTHS[+S.month.slice(5)-1]+' '+S.month.slice(0,4);
+ let h=`<h2>${mn} · ${S.locked?'Locked':'Planning'}</h2>`;
+ h+=`<div class="list">`+S.goals.map(g=>{const d=goalDone(g),t=g.hours*3600,l=Math.max(0,t-d);
+  return `<div class="item"><div><h3>${esc(g.name)}</h3><div class="meta">${fm(d)} done · ${fm(l)} left${l?` · about ${fm(l/daysLeft())} a day to finish`:''}</div></div><strong>${Math.round(d/36)/100}/${g.hours}h</strong><div class="bar${d>=t?' done':''}"><i style="width:${pct(d,t)}"></i></div></div>`}).join('')+`</div>`;
+ if(S.locked){
+  h+=`<h2>Locked routines</h2><div class="list">`+S.routines.map(r=>`<div class="item"><div><h3>${esc(r.name)}</h3><div class="meta">${r.min}m daily · ${esc(r.win||'Any time')}</div>${r.ifthen?`<div class="meta">${esc(r.ifthen)}</div>`:''}</div></div>`).join('')+`</div>`;
+  h+=`<p class="muted small">Locked on ${esc(S.lockedAt)}. Routines open again on the 1st. Daily flex slot: ${S.flex} minutes.</p>`;
+  h+=S.unlocks<1?`<details class="ed"><summary style="cursor:pointer;font-weight:600">Emergency unlock (1 per month)</summary><div class="f"><label for="why">Why do you need to change the plan?</label><textarea id="why" rows="3"></textarea></div><button class="btn" data-a="unlock">Unlock</button></details>`:`<p class="muted small">Emergency unlock already used this month.</p>`;
+  return h}
+ h+=`<h2>Goals</h2>`+S.goals.map(g=>`<div class="ed"><div class="grid2"><div class="f"><label>Goal</label><input data-e="g.name" data-id="${g.id}" value="${esc(g.name)}"></div><div class="f"><label>Hours this month</label><input type="number" min="1" data-e="g.hours" data-id="${g.id}" value="${g.hours}"></div></div><button class="btn sm ghost" data-a="delg" data-id="${g.id}">Remove goal</button></div>`).join('')+`<button class="btn" data-a="addg">Add goal</button>`;
+ h+=`<h2>Daily routines</h2>`+S.routines.map(r=>`<div class="ed"><div class="grid2"><div class="f"><label>Routine</label><input data-e="r.name" data-id="${r.id}" value="${esc(r.name)}"></div><div class="f"><label>Minutes a day</label><input type="number" min="2" data-e="r.min" data-id="${r.id}" value="${r.min}"></div>
+ <div class="f"><label>Counts toward</label><select data-e="r.goal" data-id="${r.id}"><option value="">No goal</option>${S.goals.map(g=>`<option value="${g.id}" ${g.id===r.goal?'selected':''}>${esc(g.name)}</option>`).join('')}</select></div><div class="f"><label>When</label><input data-e="r.win" data-id="${r.id}" value="${esc(r.win)}" placeholder="e.g. Before noon"></div></div>
+ <div class="f"><label>If-then plan</label><input data-e="r.ifthen" data-id="${r.id}" value="${esc(r.ifthen)}" placeholder="If it's 9pm, then I open Photoshop."></div><button class="btn sm ghost" data-a="delr" data-id="${r.id}">Remove routine</button></div>`).join('')+`<button class="btn" data-a="addr">Add routine</button>`;
+ const plan=S.routines.reduce((a,r)=>a+(+r.min||0),0);
+ h+=`<h2>Lock it in</h2><div class="ed"><div class="f"><label>Daily flex slot (minutes)</label><input type="number" min="0" data-e="flex" value="${S.flex}"></div>
+ <p class="muted small">That's ${fm(plan*60)} of routines plus ${S.flex}m flex every day. Once locked, routines can't change until the 1st, with one emergency unlock.</p><button class="btn pri" data-a="lock">Lock ${MONTHS[+S.month.slice(5)-1]}</button></div>`;
+ return h}
+
+function vInbox(){
+ const tod=S.inbox.filter(i=>i.day===T()),wait=S.inbox.filter(i=>!i.day),used=tod.reduce((a,i)=>a+i.min,0);
+ return `<h2>Add something new</h2><form id="addf" class="ed"><div class="f"><label for="it">What is it</label><input id="it" placeholder="e.g. Email professor about TA hours" required></div>
+ <div class="row"><div class="f" style="flex:1"><label for="im">Minutes it needs</label><input id="im" type="number" min="1" value="15"></div><button class="btn pri" style="align-self:end;margin-bottom:10px">Check and add</button></div>
+ <p class="muted small" style="margin:0">Flex left today: ${Math.max(0,S.flex-used)} min. If it fits, it goes to today. If not, it waits for next month's plan.</p></form>
+ <h2>Today's flex</h2><div class="list">${tod.map(itemRow).join('')||'<p class="muted">Empty.</p>'}</div>
+ <h2>Waiting</h2><div class="list">${wait.map(i=>itemRow(i).replace('</label>',`</label><button class="btn sm" data-a="today" data-id="${i.id}">Today</button>`)).join('')||'<p class="muted">Nothing waiting.</p>'}</div>`}
+
+function vReview(){
+ const t=T(),rv=S.reviews[t]||{};let P=0,D=0;
+ const rows=S.routines.map(r=>{const s=secs(t,r.id),g=target(r);P+=g;D+=Math.min(s,g);return `<tr><td>${esc(r.name)}</td><td class="n">${fm(g)}</td><td class="n">${fm(s)}</td><td class="n" style="color:${s>=g?'var(--good)':'var(--mute)'}">${s>=g?'Done':'Short'}</td></tr>`}).join('');
+ let wp=0,wd=0;for(let k=add(t,-6);k<=t;k=add(k,1)){if(k<from())continue;for(const r of S.routines){wp+=r.min*60;wd+=Math.min(secs(k,r.id),r.min*60)}}
+ const hon=wp?Math.round(wd/wp*100):null,short=D<P;
+ return `<h2>Tonight's review</h2><table><thead><tr><th>Routine</th><th class="n">Plan</th><th class="n">Done</th><th class="n"></th></tr></thead><tbody>${rows}</tbody></table>
+ <p><strong>${fm(D)} of ${fm(P)}</strong> done today.${hon!==null?` This week you hit <strong>${hon}%</strong> of your plan${hon<60?'. If that keeps happening, plan less next month, not more.':hon>=80?'. Solid.':'.'}`:''}</p>
+ ${short?`<div class="f"><label for="fx">Forgive, then fix: what got in the way, and what's the if-then for next time?</label><textarea id="fx" rows="3" placeholder="I scrolled after dinner. If I finish dinner, then my phone goes in the other room.">${esc(rv.fix||'')}</textarea></div>`:''}
+ <div class="f"><label for="top">Tomorrow's top 3</label><textarea id="top" rows="3">${esc(rv.top||'')}</textarea></div>
+ <button class="btn pri" data-a="savereview">Save review</button>`}
+
+function start(id,two){if(A)stop();A={rid:id,start:Date.now(),acc:0,paused:false,two:!!two};saveA();render()}
+function stop(msg){if(!A)return;const r=R(A.rid),s=live(),t=T();S.log[t]=S.log[t]||{};S.log[t][A.rid]=(S.log[t][A.rid]||0)+Math.round(s);
+ const id=A.rid;A=null;saveA();save();render();
+ let m=msg||`Logged ${fm(s)}.`;if(r&&secs(t,id)>=target(r)&&Math.random()<.3)m+=` Bonus: you earned ${REWARDS[Math.floor(Math.random()*REWARDS.length)]}.`;
+ toast(m);if(r&&s>=60)askNext(id)}
+function askNext(id){const r=R(id);$('#sheetBody').innerHTML=`<h3>Next time, start ${esc(r.name)} with…</h3><p class="muted small">One small, concrete step so you never start from a blank page.</p><div class="f"><input id="nx" value="${esc(S.next[id]||'')}" placeholder="e.g. Draw 5 gesture poses of the hand"></div><div class="row"><button class="btn pri" data-a="savenext" data-id="${id}">Save</button><button class="btn ghost" data-a="close">Skip</button></div>`;$('#sheet').classList.add('on');setTimeout(()=>$('#nx')&&$('#nx').focus(),50)}
+
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a],[data-tab]');if(!b)return;
+ if(b.dataset.tab){tab=b.dataset.tab;render();scrollTo(0,0);return}
+ const a=b.dataset.a,id=b.dataset.id;
+ if(a==='go'){tab=id;render()}
+ else if(a==='start')start(id);else if(a==='start2')start(id,true);
+ else if(a==='pause'){A.acc+=(Date.now()-A.start)/1000;A.paused=true;A.pausedAt=Date.now();saveA();render()}
+ else if(a==='resume'){if(Date.now()-A.pausedAt>300000)stop('Paused over 5 minutes, so the session ended. Time before the pause still counts.');else{A.start=Date.now();A.paused=false;saveA();render()}}
+ else if(a==='stop')stop();
+ else if(a==='tick'){const i=S.inbox.find(x=>x.id===id);i.done=b.checked;save();render()}
+ else if(a==='del'){S.inbox=S.inbox.filter(x=>x.id!==id);save();render()}
+ else if(a==='today'){const i=S.inbox.find(x=>x.id===id);i.day=T();save();render()}
+ else if(a==='addg'){S.goals.push({id:uid(),name:'New goal',hours:10});save();render()}
+ else if(a==='delg'){S.goals=S.goals.filter(g=>g.id!==id);save();render()}
+ else if(a==='addr'){S.routines.push({id:uid(),name:'New routine',min:30,goal:'',win:'',ifthen:''});save();render()}
+ else if(a==='delr'){S.routines=S.routines.filter(r=>r.id!==id);save();render()}
+ else if(a==='lock'){if(!S.routines.length){toast('Add at least one routine first.');return}S.locked=true;S.lockedAt=T();fresh=false;save();tab='today';render();toast('Month locked. Now it\'s just: press start.')}
+ else if(a==='unlock'){const w=($('#why').value||'').trim();if(w.length<10){toast('Write a real reason first (at least a sentence).');return}S.locked=false;S.unlocks++;S.unlockWhy=w;save();render()}
+ else if(a==='savenext'){S.next[id]=$('#nx').value.trim();save();$('#sheet').classList.remove('on');render()}
+ else if(a==='close')$('#sheet').classList.remove('on');
+ else if(a==='savereview'){S.reviews[T()]={fix:$('#fx')?$('#fx').value:'',top:$('#top').value};save();toast('Review saved. Good night.')}
+});
+document.addEventListener('change',e=>{const k=e.target.dataset.e;if(!k)return;const v=e.target.value,id=e.target.dataset.id;
+ if(k==='flex')S.flex=Math.max(0,+v||0);else{const[o,f]=k.split('.');const x=(o==='g'?S.goals:S.routines).find(y=>y.id===id);if(!x)return;x[f]=(f==='hours'||f==='min')?Math.max(1,+v||1):v}
+ save();render()});
+document.addEventListener('submit',e=>{if(e.target.id!=='addf')return;e.preventDefault();const text=$('#it').value.trim(),min=Math.max(1,+$('#im').value||15);if(!text)return;
+ const used=S.inbox.filter(i=>i.day===T()).reduce((a,i)=>a+i.min,0),fits=used+min<=S.flex;
+ S.inbox.push({id:uid(),text,min,done:false,day:fits?T():null});save();render();toast(fits?'It fits. Added to today\'s flex slot.':`Doesn't fit today's ${S.flex}-minute flex slot. It's waiting for next month's plan.`)});
+$('#sheet').addEventListener('click',e=>{if(e.target.id==='sheet')e.currentTarget.classList.remove('on')});
+
+setInterval(()=>{if(!A)return;const s=live();
+ if(A.paused&&Date.now()-A.pausedAt>300000){stop('Paused over 5 minutes, so the session ended. Time before the pause still counts.');return}
+ if(!A.paused&&s>=5400){stop('90 minutes done. Take a 15-minute break, no phone.');return}
+ const c=$('#clk');if(c){c.textContent=clock(s);const r=R(A.rid);if(r){$('#hbar i').style.width=pct(secs(T(),r.id),target(r));$('#hsub').textContent=`${fm(secs(T(),r.id))} of ${fm(target(r))} today`}$('#hnote').textContent=noteFor(s)}},1000);
+
+render();
+(async()=>{try{if(!window.claude)return;const db=await claude.use('db');const user=await claude.use('user');if(!db||!user)return;const id=await user.id();if(!id)return;
+ const r=db.collection('data/users/'+id).doc('state');const snap=await Promise.race([r.get(),new Promise((_,j)=>setTimeout(()=>j('timeout'),10000))]);
+ if(snap.exists){S=JSON.parse(snap.data().json)}
+ ref=r;where='your account';render()}catch(e){}})();
+}
+</script>
+</body>
+</html>
