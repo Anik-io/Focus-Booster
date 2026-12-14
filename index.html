@@ -263,6 +263,12 @@ button[aria-pressed=true],nav button[aria-current=true]{background:var(--acc);co
 #miss-count:not(:empty){position:absolute;right:-6px;top:-5px;min-width:19px;padding:0 4px;border-radius:15px;background:#ff796d;color:#24100d;font:700 12px/19px system-ui}
 .top h1{margin-right:auto}
 @media(max-width:560px){.top{gap:9px}.top h1{font-size:16px}}
+.logbox{padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--bg);margin:16px 0}.logbox h3{margin:0 0 10px;color:var(--acc)}.logline{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}.logline .row{margin-top:8px}.logline [data-zero]{color:var(--warn)}
+.plan-entry{position:relative;display:grid;max-width:100%;min-width:0;margin:9px 7px 0 2px}
+.plan-x{position:absolute;top:-9px;right:-8px;border-radius:50%;border:1px solid var(--line);width:22px;height:22px;background:var(--card);color:var(--ink);padding:0;font:17px/18px system-ui;cursor:pointer}
+.plan-x:hover,.plan-x:focus-visible,#delete-yes{color:#fff;background:#b83042;border-color:#b83042}
+#delete-confirm{width:min(350px,90vw);background:var(--card);color:var(--ink);padding:22px;border:1px solid var(--line);border-radius:18px;overflow-wrap:anywhere}
+#delete-confirm::backdrop{background:#07121db5}#delete-confirm h3{margin:0 0 14px}#delete-confirm .row{justify-content:flex-end;margin-top:18px}#delete-confirm button{min-width:80px}
 </style><script>
 {
 const $=s=>document.querySelector(s);
@@ -329,7 +335,7 @@ const secs=(day,rid)=>((S.log[day]||{})[rid]||0)+(A&&A.rid===rid&&day===T()?live
 const from=()=>S.locked&&S.lockedAt?S.lockedAt:T();
 function deficit(r){
  let remaining=0;
- for(let date=from();date<T();date=add(date,1))remaining+=r.min*60-secs(date,r.id);
+ for(let date=from();date<T();date=add(date,1))if(!S.skippedDates?.[date]?.includes(r.id))remaining+=r.min*60-secs(date,r.id);
  for(const t of datedTasks())if(t.recoveredRoutine===r.id&&t.recoveredMonth===S.month)remaining-=t.minutes*60;
  return Math.max(0,remaining);
 }
@@ -684,7 +690,7 @@ const categories=['Portfolio','Study','Work','Personal','Routine','Flex'];
 function floatingRoutines(day){
  const month=day.slice(0,7);
  const routines=month===S.month?S.routines:S.pastPlans?.[month]||[];
- return routines.filter(r=>!datedTasks().some(t=>t.routineId===r.id&&t.originDay===day));
+ return routines.filter(r=>!S.skippedDates?.[day]?.includes(r.id)&&!datedTasks().some(t=>t.routineId===r.id&&t.originDay===day));
 }
 function taskChip(type,id,name,detail,day,category){
  const tone=Math.max(0,categories.indexOf(category));
@@ -920,6 +926,40 @@ function taskEditor(){const task=null;return `<dialog id="task-dialog" aria-labe
  <p class="muted small" id="repeat-note"></p>
  <label>Category<select name="category">${categories.map(c=>`<option>${c}</option>`).join('')}</select></label><label>Assign to goal<select name="goalId">${goalOptions(task?.day||selectedDay,task?.goalId)}</select></label><label>Duration in minutes<input type="number" name="minutes" min="1" max="1440" required value="${task?.minutes||30}"></label>
  <label>Deadline (optional)<input type="date" name="deadline"></label><label>Minutes completed<input type="number" name="worked" min="0" step="1" value="0"></label><section class="slot"><button type="button" class="btn pri" data-reschedule>Reschedule</button><div id="suggestion"></div><small>Select a time and save the task to confirm.</small></section><div class="row"><button class="btn pri">Save task</button><button id="remove-booking" type="button" class="btn" data-remove-task>Remove booking</button><button type="button" class="btn" id="end-series" hidden>End repeats after this date</button></div></form></dialog>`}
+function plannerChip(kind,id,name,detail,date,category){
+ return `<span class="plan-entry">${taskChip(kind,id,name,detail,date,category)}<button type="button" class="plan-x" aria-label="Delete ${esc(name)}" title="Delete task">×</button></span>`;
+}
+const deletion=document.createElement('dialog');
+deletion.id='delete-confirm';
+deletion.setAttribute('aria-labelledby','delete-label');
+deletion.innerHTML='<h3 id="delete-label">Delete task?</h3><strong></strong><p class="muted small"></p><div class="row"><button class="btn" autofocus>No</button><button class="btn" id="delete-yes">Yes</button></div>';
+document.body.append(deletion);
+deletion.querySelector('button').onclick=()=>deletion.close();
+document.addEventListener('click',event=>{
+ const x=event.target.closest('.plan-x');if(!x)return;
+ const chip=x.previousElementSibling;
+ const {kind,key,day:date}=chip.dataset;
+ const task=kind==='scheduled'?datedTasks().find(t=>t.id===key):null;
+ const rid=kind==='routine'?key:task?.routineId;
+ const waiting=kind==='flex'&&!S.inbox.find(i=>i.id===key)?.day;
+ deletion.querySelector('strong').textContent=chip.querySelector('strong').textContent;
+ deletion.querySelector('p').textContent=waiting?'Remove this task from your inbox?':'Delete this task from '+shortDate(date)+'? '+(rid?'Other dates and logged focus time stay intact.':(task?.series?'Other dates stay intact. ':'')+(task?.worked?'Completed minutes on this booking will also be removed.':''));
+ $('#delete-yes').onclick=()=>{
+  const scroll=$('#task-drawer').scrollTop,outer=$('#drawer').scrollTop;
+  deletion.close();
+  if(rid){
+   const skip=S.skippedDates??={};
+   const d=task?.originDay||date;
+   if(!(skip[d]??=[]).includes(rid))skip[d].push(rid);
+  }
+  if(task)S.plannerTasks=datedTasks().filter(t=>t.id!==key);
+  if(kind==='flex')S.inbox=S.inbox.filter(i=>i.id!==key);
+  listOpen=true;save();render();
+  $('#task-drawer').scrollTop=scroll;$('#drawer').scrollTop=outer;
+  toast('Task deleted.');
+ };
+ deletion.showModal();
+});
 function vPlanner(){
  const weekday=new Date(selectedDay+'T12:00:00').getDay();
  const first=period==='week'?add(selectedDay,-((weekday+6)%7)):selectedDay.slice(0,8)+'01';
@@ -936,9 +976,9 @@ function vPlanner(){
   count+=n;
   minutes+=tasks.reduce((a,t)=>a+t.minutes,0)+flex.reduce((a,t)=>a+t.min,0)+routines.reduce((a,r)=>a+(day===T()?target(r)/60:r.min),0);
   rows+=`<section class="agenda-strip ${day===selectedDay?'selected':''}"><header><b>${shortDate(day)}</b><small>${duration(totals(day).free)} free</small><button class="plus" aria-label="Add task on ${shortDate(day)}" data-kind="new" data-day="${day}">+</button></header><div class="pills">
-  ${tasks.map(t=>taskChip('scheduled',t.id,t.name,t.time+' · '+duration(t.minutes),day,t.category||'Personal')).join('')}
-  ${routines.map(r=>taskChip('routine',r.id,r.name,duration(day===T()?target(r)/60:r.min),day,'Routine')).join('')}
-  ${flex.map(t=>taskChip('flex',t.id,t.text,duration(t.min),day,'Flex')).join('')}
+  ${tasks.map(t=>plannerChip('scheduled',t.id,t.name,t.time+' · '+duration(t.minutes),day,t.category||'Personal')).join('')}
+  ${routines.map(r=>plannerChip('routine',r.id,r.name,duration(day===T()?target(r)/60:r.min),day,'Routine')).join('')}
+  ${flex.map(t=>plannerChip('flex',t.id,t.text,duration(t.min),day,'Flex')).join('')}
   ${n?'':'<small class="muted">Open day</small>'}</div></section>`;
  }
  const year=selectedDay.slice(0,4), monthStart=selectedDay.slice(0,8)+'01',weekStart=add(selectedDay,-((weekday+6)%7));
@@ -947,7 +987,7 @@ function vPlanner(){
  <details class="agenda-day"><summary>Daily time budget</summary>${summary(selectedDay)}
  <details class="agenda-day"><summary>Sleep window · ${sl.bed} – ${sl.wake}</summary><form id="sleep-form" class="row"><label>Bedtime<input type="time" name="bed" value="${sl.bed}" required></label><label>Wake time<input type="time" name="wake" value="${sl.wake}" required></label><button class="btn">Save daily window</button></form></details></details>
  </section><details class="agenda-day" id="goals-panel" ${showGoals?'open':''}><summary>Goal budgets · ${horizonNames[goalMonths]}</summary>${annualGoals()}</details><aside><div class="agenda-head"><h3>Agenda</h3><button class="plus" data-kind="new" data-day="${selectedDay}" aria-label="Add task">+</button></div><details id="task-drawer" class="agenda-day" ${listOpen?'open':''}><summary>Task agenda</summary><div class="row">${['week','month'].map(p=>`<button class="btn sm" data-period="${p}" aria-pressed="${period===p}">${p==='week'?'Week':'Month'}</button>`).join('')}</div>
- <p>${shortDate(first)} – ${shortDate(add(first,days-1))} · ${count} tasks · ${duration(minutes)} planned</p>${rows}${S.inbox.some(i=>!i.day)?`<section class="agenda-strip"><h3>Waiting for a date</h3><div class="pills">${S.inbox.filter(i=>!i.day).map(i=>taskChip('flex',i.id,i.text,duration(i.min),selectedDay,'Flex')).join('')}</div></section>`:''}</details></aside></div></div>`;
+ <p>${shortDate(first)} – ${shortDate(add(first,days-1))} · ${count} tasks · ${duration(minutes)} planned</p>${rows}${S.inbox.some(i=>!i.day)?`<section class="agenda-strip"><h3>Waiting for a date</h3><div class="pills">${S.inbox.filter(i=>!i.day).map(i=>plannerChip('flex',i.id,i.text,duration(i.min),selectedDay,'Flex')).join('')}</div></section>`:''}</details></aside></div></div>`;
 }
 document.addEventListener('change',e=>{
  if(e.target.id==='plan-day'&&e.target.value){selectedDay=e.target.value;editId=null;render()}
@@ -1206,7 +1246,7 @@ function vToday(){
   <div class="bar" id="hbar"><i style="width:${pct(secs(T(),r.id),target(r))}"></i></div>
   <p class="muted small" id="hsub">${fm(secs(T(),r.id))} of ${fm(target(r))} today</p>
   <div class="note" id="hnote">${noteFor(sess)}</div>
-  <div class="row"><button class="btn pri" data-a="${A.paused?'resume':'pause'}">${A.paused?'Resume':'Pause'}</button><button class="btn" data-a="stop">Stop and log</button></div></section>`}
+  <div class="row"><button class="btn pri" data-a="${A.paused?'resume':'pause'}">${A.paused?'Resume':'Pause'}</button><button class="btn" data-a="stop">Stop and log</button><button class="btn ghost" data-discard>Discard</button></div></section>`}
  else{
   h+=nx?`<section class="hero"><div class="lab">Up next · ${esc(nx.win||'Today')}</div><h3>${esc(nx.name)}</h3>
   ${dial(readout(Math.min(5400,Math.max(0,target(nx)-secs(T(),nx.id)))))}
@@ -1304,12 +1344,63 @@ function vInbox(){
  <h2>Today's flex</h2><div class="list">${tod.map(itemRow).join('')||'<p class="muted">Empty.</p>'}</div>
  <h2>Waiting</h2><div class="list">${wait.map(i=>itemRow(i).replace('</label>',`</label><button class="btn sm" data-a="today" data-id="${i.id}">Today</button>`)).join('')||'<p class="muted">Nothing waiting.</p>'}</div>`}
 
+let logDay=T();
+function workRows(){
+ const list=[];
+ for(const [id,total] of Object.entries(S.log[logDay]||{})){
+  if(!total)continue;
+  const r=(S.pastPlans?.[logDay.slice(0,7)]||S.routines).find(x=>x.id===id);
+  const sessions=(S.sessions||[]).filter(x=>x.day===logDay&&x.rid===id);
+  const older=total-sessions.reduce((n,x)=>n+x.seconds,0);
+  const put=(seconds,session)=>list.push({name:r?.name||R(id)?.name||'Archived routine',id,seconds,session,label:session?'Stopped at '+session.time:'Earlier daily total',goal:r?.goal});
+  if(older>0)put(older);
+  sessions.forEach(x=>put(x.seconds,x));
+ }
+ for(const task of datedTasks())if(task.day===logDay&&!task.routineId&&task.worked>0)list.push({name:task.name,seconds:task.worked*60,label:'Planner task',task,goal:task.goalId});
+ return list;
+}
+function logView(){
+ const rows=workRows();
+ return `<section class="logbox"><h3>Work history</h3><input type="date" aria-label="Work history date" id="logday" value="${logDay}">
+ <p class="small muted">Correct logged time without deleting plans. Earlier daily totals combine sessions from before this update.</p>
+ ${rows.map((x,i)=>`<div class="logline"><b>${esc(x.name)}</b> · ${Math.floor(x.seconds/60)}m ${x.seconds%60}s
+ <div class="small muted">${esc(x.label)}${x.goal?' · '+esc(S.goals.find(g=>g.id===x.goal)?.name||'Linked goal'):''}</div>
+ <div class="row"><button class="btn sm" data-correct="${i}">Edit time</button><button class="btn sm" data-zero="${i}">${x.session?'Delete session':'Reset time'}</button></div></div>`).join('')||'<p>No time logged for this date.</p>'}</section>`;
+}
+document.addEventListener('change',e=>{
+ if(e.target.id==='logday'&&e.target.value){logDay=e.target.value;e.target.closest('.logbox').outerHTML=logView()}
+});
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-correct],[data-zero],[data-discard]');
+ if(!b)return;
+ if(b.hasAttribute('data-discard')){
+  if(A&&confirm('Discard this timer without logging any time?')){A=null;saveA();render();toast('Timer discarded.')}
+  return;
+ }
+ const x=workRows()[Number(b.dataset.correct??b.dataset.zero)];
+ if(!x)return;
+ let n=0;
+ if(b.hasAttribute('data-correct')){
+  const raw=prompt(x.task?'Completed minutes':'Minutes and seconds (m:ss)',x.task?String(x.seconds/60):Math.floor(x.seconds/60)+':'+pad(x.seconds%60));
+  if(raw===null)return;
+  if(!(x.task?/^\d+$/:/^\d+(:[0-5]\d)?$/).test(raw.trim()))return toast('Enter whole minutes'+(x.task?'.':' or m:ss.'));
+  const [m,s=0]=raw.trim().split(':').map(Number);n=m*60+s;
+  if(n>(x.task?x.task.minutes*60:86400))return toast('Time exceeds the allowed duration.');
+ }
+ if(n===x.seconds||!confirm(x.name+' · '+logDay+'\nChange this entry from '+Math.floor(x.seconds/60)+'m '+x.seconds%60+'s to '+Math.floor(n/60)+'m '+n%60+'s? Your schedule stays in place.'))return;
+ if(x.task)x.task.worked=n/60;
+ else{
+  S.log[logDay][x.id]+=n-x.seconds;
+  if(x.session){if(n)x.session.seconds=n;else S.sessions=S.sessions.filter(y=>y!==x.session)}
+ }
+ save();render();toast('Work history updated.');
+});
 function vReview(){
  const t=T(),rv=S.reviews[t]||{};let P=0,D=0;
  const rows=S.routines.map(r=>{const s=secs(t,r.id),g=target(r);P+=g;D+=Math.min(s,g);return `<tr><td>${esc(r.name)}</td><td class="n">${fm(g)}</td><td class="n">${fm(s)}</td><td class="n" style="color:${s>=g?'var(--good)':'var(--mute)'}">${s>=g?'Done':'Short'}</td></tr>`}).join('');
  let wp=0,wd=0;for(let k=add(t,-6);k<=t;k=add(k,1)){if(k<from())continue;for(const r of S.routines){wp+=r.min*60;wd+=Math.min(secs(k,r.id),r.min*60)}}
  const hon=wp?Math.round(wd/wp*100):null,short=D<P;
- return `<h2>Tonight's review</h2><table><thead><tr><th>Routine</th><th class="n">Plan</th><th class="n">Done</th><th class="n"></th></tr></thead><tbody>${rows}</tbody></table>
+ return `<h2>Tonight's review</h2>${logView()}<table><thead><tr><th>Routine</th><th class="n">Plan</th><th class="n">Done</th><th class="n"></th></tr></thead><tbody>${rows}</tbody></table>
  <p><strong>${fm(D)} of ${fm(P)}</strong> done today.${hon!==null?` This week you hit <strong>${hon}%</strong> of your plan${hon<60?'. If that keeps happening, plan less next month, not more.':hon>=80?'. Solid.':'.'}`:''}</p>
  ${short?`<div class="f"><label for="fx">Forgive, then fix: what got in the way, and what's the if-then for next time?</label><textarea id="fx" rows="3" placeholder="I scrolled after dinner. If I finish dinner, then my phone goes in the other room.">${esc(rv.fix||'')}</textarea></div>`:''}
  <div class="f"><label for="top">Tomorrow's top 3</label><textarea id="top" rows="3">${esc(rv.top||'')}</textarea></div>
@@ -1317,7 +1408,9 @@ function vReview(){
 
 function start(id,two){if(A)stop();tab='today';A={rid:id,limit:Math.max(1,Math.min(5400,target(R(id))-secs(T(),id))),start:Date.now(),acc:0,paused:false,two:!!two};saveA();render()}
 function stop(msg){if(!A)return;const r=R(A.rid),s=live(),t=T();S.log[t]=S.log[t]||{};S.log[t][A.rid]=(S.log[t][A.rid]||0)+Math.round(s);
- const id=A.rid;A=null;saveA();save();render();
+ const id=A.rid;
+ if(Math.round(s)>0)(S.sessions??=[]).push({day:t,rid:id,seconds:Math.round(s),time:new Date().toLocaleTimeString()});
+ A=null;saveA();save();render();
  let m=msg||`Logged ${fm(s)}.`;if(r&&secs(t,id)>=target(r)&&Math.random()<.3)m+=` Bonus: you earned ${REWARDS[Math.floor(Math.random()*REWARDS.length)]}.`;
  toast(m);if(r&&s>=60)askNext(id)}
 function askNext(id){const r=R(id);$('#sheetBody').innerHTML=`<h3>Next time, start ${esc(r.name)} with…</h3><p class="muted small">One small, concrete step so you never start from a blank page.</p><div class="f"><input id="nx" value="${esc(S.next[id]||'')}" placeholder="e.g. Draw 5 gesture poses of the hand"></div><div class="row"><button class="btn pri" data-a="savenext" data-id="${id}">Save</button><button class="btn ghost" data-a="close">Skip</button></div>`;$('#sheet').classList.add('on');setTimeout(()=>$('#nx')&&$('#nx').focus(),50)}
