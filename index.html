@@ -279,6 +279,7 @@ button[aria-pressed=true],nav button[aria-current=true]{background:var(--acc);co
 #login-panel h2{margin:0}#login-panel p{font-size:14px;line-height:1.55}
 #login-panel input{width:100%;margin-top:7px}#login-panel .row{justify-content:flex-end}#login-panel [role=alert]{color:var(--warn)}
 @media(max-width:650px){nav#tabs{width:calc(100% - 182px)}}
+.dueList{margin:14px 0;padding:14px;background:var(--bg);border:1px solid var(--line);border-radius:16px;overflow-wrap:anywhere}.dueRow{padding:10px 0;font-size:14px;border-top:1px solid var(--line);margin-top:8px}.dueRow small{display:block;color:var(--mute);margin:5px 0}.dueRow strong{color:var(--acc)}.dueRow button,.dueDay{margin-top:8px}.tooMuch{color:light-dark(#ac2029,#ff8b8b);font-weight:bold}.dueDay{border:1px solid var(--line);border-radius:9px;background:var(--accs);color:var(--acc);padding:7px 9px;cursor:pointer;margin-right:4px}.dueRow summary{cursor:pointer;margin:8px 0}#vacation select{padding:10px}
 </style><script>
 {
 const $=s=>document.querySelector(s);
@@ -351,6 +352,16 @@ function rollMonth(){
  const month=T().slice(0,7);
  if(S.month===month)return;
  if(!S.sample){
+  for(const r of S.routines){
+   let carry=r.carry||0;
+   for(let d=r.tracked||S.lockedAt||month+'-01';d<month+'-01';d=add(d,1)){
+    if(off(d,r.id)||allBookings().some(t=>t.routineId===r.id&&(t.day===d||t.originDay===d)))continue;
+    carry=Math.max(0,carry+r.min*60-secs(d,r.id));
+   }
+   r.carry=carry;r.tracked=month+'-01';
+  }
+ }
+ if(!S.sample){
   S.pastPlans??={};
   S.pastPlans[S.month]=S.routines.map(r=>({...r}));
  }
@@ -379,7 +390,7 @@ document.addEventListener('click',event=>{
  }else selectedDay=day=next;
  render();
 });
-function save(){if(!owner)return;S.sample=false;try{localStorage.setItem('focus.state',JSON.stringify(S))}catch(e){}
+function save(){if(!owner)return;for(const r of S.routines)r.tracked??=from();S.sample=false;try{localStorage.setItem('focus.state',JSON.stringify(S))}catch(e){}
  clearTimeout(saveT);saveT=setTimeout(()=>{if(ref)ref.set({json:JSON.stringify(S),at:Date.now()}).catch(()=>{})},800)}
 function saveA(){if(!owner)return;try{A?localStorage.setItem('focus.active',JSON.stringify(A)):localStorage.removeItem('focus.active')}catch(e){}}
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('on'),4200)}
@@ -388,29 +399,148 @@ const R=id=>S.routines.find(r=>r.id===id);
 const live=()=>A?A.acc+(A.paused?0:(Date.now()-A.start)/1000):0;
 const secs=(day,rid)=>((S.log[day]||{})[rid]||0)+(A&&A.rid===rid&&day===T()?live():0);
 const from=()=>S.locked&&S.lockedAt?S.lockedAt:T();
-function deficit(r){
- let remaining=0;
- for(let date=from();date<T();date=add(date,1))if(!off(date,r.id))remaining+=r.min*60-secs(date,r.id);
- for(const t of datedTasks())if(t.recoveredRoutine===r.id&&t.recoveredMonth===S.month)remaining-=t.minutes*60;
- return Math.max(0,remaining);
+let loadPlan=[],reservedDue={},dueByRoutine={},computedAt='';
+const extra=(date,id)=>dueByRoutine[date+'|'+id]||0;
+const credits=(key,prior=false)=>(S.paid||[]).filter(p=>p.source===key&&(!prior||p.day<T())).reduce((n,p)=>n+p.minutes,0);
+const baseFor=(d,r)=>datedTasks().find(t=>t.routineId===r.id&&t.day===d)?.minutes??r.min;
+const target=r=>(baseFor(T(),r)+extra(T(),r.id))*60;
+function deficit(r,prior=false){
+ let remaining=r.carry||0;
+ for(let date=r.tracked||from();date<T();date=add(date,1)){
+  if(off(date,r.id))continue;
+  const moved=allBookings().find(t=>t.routineId===r.id&&t.originDay===date&&t.day!==date);
+  if(!moved)remaining=Math.max(0,remaining+baseFor(date,r)*60-secs(date,r.id)-credits('task'+(datedTasks().find(t=>t.routineId===r.id&&t.day===date)?.id||''))*60);
+ }
+ for(const t of datedTasks())if(t.recoveredRoutine===r.id&&!t.splitFromTimed)remaining-=t.minutes*60;
+ return Math.max(0,remaining-credits('routine'+r.id,prior)*60);
 }
-const target=r=>r.min*60;
-function missedWork(now=new Date()){
- const today=dk(now),items=[];if(paused(today,""))return items;
+function distribute(){
+ const today=T(),now=new Date(),monthEnd=add(today,daysLeft()-1),tasks=datedTasks();
+ computedAt=Math.floor(Date.now()/60000);
+ loadPlan=[];reservedDue={};dueByRoutine={};
+ const room=new Map(),groups=new Map();
+ const limitDate=add(today,365);
+ function capacity(d){
+  if(!room.has(d)){
+   const base=totals(d),start=d===today?now.getHours()*60+now.getMinutes()+1:0;
+   const reserved=floatingRoutines(d).reduce((n,r)=>n+Math.max(0,r.min-secs(d,r.id)/60),0)+flexList().filter(i=>i.day===d&&!i.done).reduce((n,i)=>n+i.min,0);
+   room.set(d,Math.max(0,Math.min(base.free,Math.floor(base.available(start)-reserved))));
+  }
+  return room.get(d);
+ }
+ for(const i of missedWork(now,true)){
+  const key=i.routine?'r:'+i.routine.id:i.task?scopeOf(i.task):'f:'+i.flex.id;
+  const series=i.task?.series?tasks.filter(t=>t.series===i.task.series):[];
+  const end=i.due||series.map(t=>t.day).sort().at(-1)||monthEnd;
+  const id=key+'|'+end;
+  if(!groups.has(id))groups.set(id,{key,end,name:i.name,items:[],minutes:0,parts:{},series});
+  const g=groups.get(id);g.minutes+=i.minutes;g.items.push(i);
+ }
+ for(const g of [...groups.values()].sort((a,b)=>a.end.localeCompare(b.end))){
+  const i=g.items[0],rid=i.routine?.id||i.task?.routineId;
+  const start=g.items.some(j=>j.day===today)?add(today,1):today;
+  const dates=[];
+  const scheduled=new Set(g.series.map(t=>t.day));
+  for(let d=start;d<=g.end&&d<=limitDate;d=add(d,1)){
+   if(paused(d,g.key)||rid&&off(d,rid)||scheduled.size&&!scheduled.has(d))continue;
+   if(capacity(d)>0)dates.push(d);
+  }
+  const manual=g.items.reduce((sum,j)=>sum+credits(j.key)-credits(j.key,true),0);
+  const timerExtra=i.routine&&!off(today,rid)?Math.max(0,Math.floor(secs(today,rid)/60-baseFor(today,i.routine))):0;
+  const todayExtra=timerExtra+manual;
+  function split(amount,days){
+   const result={};
+   let pool=days.slice();
+   while(amount&&pool.length){
+    let slots=pool.length;
+    for(const d of pool){
+     const share=Math.ceil(amount/slots--);
+     const n=Math.min(amount,share,capacity(d)-(result[d]||0));
+     if(n){result[d]=(result[d]||0)+n;amount-=n}
+    }
+    pool=pool.filter(d=>capacity(d)>(result[d]||0));
+   }
+   return result;
+  }
+  const initial=split(g.minutes,dates);
+  g.minutes=Math.max(0,g.minutes-todayExtra);
+  const todayPart=Math.min(g.minutes,Math.max(0,(initial[today]||0)-todayExtra));
+  g.parts=split(g.minutes-todayPart,dates.filter(d=>d!==today));
+  if(todayPart)g.parts[today]=todayPart;
+  let remaining=g.minutes-Object.values(g.parts).reduce((n,v)=>n+v,0);
+  if(remaining&&dates.includes(today)){
+   const n=Math.min(remaining,Math.max(0,capacity(today)-todayExtra-todayPart));
+   if(n){g.parts[today]=todayPart+n;remaining-=n}
+  }
+  for(const [d,n] of Object.entries(g.parts))room.set(d,capacity(d)-n);
+  for(const [d,n] of Object.entries(g.parts)){
+   reservedDue[d]=(reservedDue[d]||0)+n;
+   if(i.routine)dueByRoutine[d+'|'+rid]=n;
+  }
+  if(i.routine)dueByRoutine[today+'|'+rid]=(g.parts[today]||0)+timerExtra;
+  reservedDue[today]=(reservedDue[today]||0)+todayExtra;
+  if(todayExtra&&room.has(today))room.set(today,Math.min(room.get(today),Math.max(0,totals(today).free)));
+  for(const j of g.items)j.minutes=Math.max(0,j.minutes-credits(j.key)+credits(j.key,true));
+  g.short=remaining;g.rid=rid;
+  if(g.minutes)loadPlan.push(g);
+ }
+}
+function dueList(d,full=false){
+ const entries=loadPlan.map((g,index)=>{
+  const n=g.parts[d]||0;
+  if(!full&&!n&&!g.short&&d!==T())return '';
+  const base=g.items[0].routine?baseFor(d,g.items[0].routine):g.series.filter(t=>t.day===d).reduce((a,t)=>a+t.minutes,0);
+  return `<div class="dueRow"><b>${esc(g.name)}</b><small>${duration(g.minutes)} due by ${esc(g.end)}</small>
+  ${n?`<div>${duration(base)} planned <strong>+ ${duration(n)} due</strong></div>`:''}
+  ${g.short?`<div class="tooMuch">${duration(g.short)} won’t fit · ${g.end<T()?'Deadline passed':'No remaining capacity'}</div>`:''}
+  ${full?`<details><summary>Daily targets</summary>${Object.entries(g.parts).filter(([,m])=>m).sort().map(([k,m])=>`<div class="small">${shortDate(k)} · +${duration(m)}</div>`).join('')||'No dates available'}</details>`:''}
+  ${(full||d===T())&&!paused(T(),g.key)?`<button class="btn sm" data-pay="${index}">Log due time</button>`:''}</div>`;
+ }).join('');
+ return entries?`<section class="dueList"><div class="plan-line"><b>Due · ${duration(loadPlan.reduce((a,g)=>a+g.minutes,0))}</b>${full?'':`<button class="btn sm" data-tab="recovery">Details</button>`}</div>${entries}</section>`:'';
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-pay]');if(!b)return;
+ const g=loadPlan[+b.dataset.pay];if(!g)return;
+ if(A&&A.rid===g.rid)return toast('Stop the running session before logging extra work.');
+ popup('Log due time',`<b>${esc(g.name)}</b><form id="payForm" class="ed"><label>Extra minutes worked today<input type="number" required min="1" max="${g.minutes}" value="${g.parts[T()]||g.minutes}"></label><p class="small">Only enter work you haven’t logged with the timer.</p><button class="btn pri">Save progress</button></form>`);
+ $('#payForm').onsubmit=event=>{
+  event.preventDefault();const before=structuredClone(S);
+  let left=Number($('#payForm input').value);
+  for(const i of g.items){
+   const minutes=Math.min(left,i.minutes);if(!minutes)break;
+   (S.paid??=[]).push({id:uid(),source:i.key,minutes,day:T(),name:g.name,goalId:i.task?.goalId||i.routine?.goal||R(g.rid)?.goal||''});
+   left-=minutes;
+  }
+  commitChange(before,'Due time updated');
+ };
+});
+function breakHistory(){
+ const month=S.month,days=new Set(),misses=new Set(),rows=[];
+ for(const b of S.breaks||[]){
+  for(let d=b.start>month+'-01'?b.start:month+'-01';d<b.end&&d<=T();d=add(d,1))days.add(d);
+  rows.push(`<div class="dueRow"><b>${esc(b.reason||'Travel')} · ${esc(b.name)}</b><small>${b.start} through ${add(b.end,-1)} · resumes ${b.end}</small></div>`);
+ }
+ for(const t of datedTasks())if(t.day.startsWith(month)&&t.day<T()&&(t.routineId?secs(t.day,t.routineId)/60:t.worked||0)<t.minutes)misses.add(t.day);
+ for(const r of S.routines)for(let d=r.tracked||from();d<T();d=add(d,1))if(!off(d,r.id)&&secs(d,r.id)<baseFor(d,r)*60)misses.add(d);
+ for(const f of flexList())if(f.day?.startsWith(month)&&f.day<T()&&!f.done)misses.add(f.day);
+ return `<section class="dueList"><h3>Break history</h3><b>This month · ${days.size} break day${days.size===1?"":"s"} · ${misses.size} days with missed work</b><p class="small">A task-specific break can overlap with missed work on other tasks.</p>${rows.reverse().join('')}</section>`;
+}
+function missedWork(now=new Date(),planning=false){
+ const today=dk(now),items=[];if(!planning&&paused(today,""))return items;
  for(const task of datedTasks()){
   const end=new Date(task.day+'T'+task.time);
   end.setMinutes(end.getMinutes()+task.minutes);
-  if(end>now||task.routineId&&task.day<today&&task.day>=from()&&R(task.routineId))continue;
+  if(end>now||task.routineId&&task.day<today&&task.day>=(R(task.routineId)?.tracked||from())&&R(task.routineId))continue;
   const worked=task.routineId?secs(task.day,task.routineId)/60:task.worked||0;
-  const minutes=Math.ceil(task.minutes-worked);
+  const minutes=Math.ceil(task.minutes-worked-credits('task'+task.id,planning));
   if(minutes>0&&!(A&&task.routineId===A.rid))items.push({key:'task'+task.id,task,minutes,name:task.name,day:task.day,due:task.deadline});
  }
  for(const flex of flexList()){
-  if(flex.day&&flex.day<today&&!flex.done)items.push({key:'flex'+flex.id,flex,name:flex.text,minutes:flex.min,day:flex.day});
+  if(flex.day&&flex.day<today&&!flex.done&&flex.min>credits("flex"+flex.id,planning))items.push({key:'flex'+flex.id,flex,name:flex.text,minutes:flex.min-credits("flex"+flex.id,planning),day:flex.day});
  }
  for(const routine of S.routines){
-  if(paused(today,"r:"+routine.id))continue;const minutes=Math.ceil(deficit(routine)/60);
-  if(minutes>0)items.push({key:'routine'+routine.id,routine,name:routine.name,minutes,day:from()});
+  if(!planning&&paused(today,"r:"+routine.id))continue;const minutes=Math.ceil(deficit(routine,planning)/60)-(planning?0:Math.max(0,Math.floor(secs(today,routine.id)/60-baseFor(today,routine))));
+  if(minutes>0)items.push({key:'routine'+routine.id,routine,name:routine.name,minutes,day:routine.tracked||from()});
  }
  return items.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.day.localeCompare(b.day));
 }
@@ -438,7 +568,8 @@ function availableWindows(item,range='today'){
   }
   const reserved=floatingRoutines(date).reduce((n,r)=>n+Math.max(0,r.min-secs(date,r.id)/60),0)
    +flexList().filter(i=>i.day===date&&!i.done).reduce((n,i)=>n+i.min,0);
-  const capacity=Math.min(totals(date,item.exclude).free,Math.floor(open.reduce((n,[a,b])=>n+b-a,0)-reserved));
+  const reclaimed=loadPlan.find(g=>g.items.some(i=>i.key===item.key))?.parts[date]||0;
+  const capacity=Math.min(totals(date,item.exclude).free+reclaimed,Math.floor(open.reduce((n,[a,b])=>n+b-a,0)-reserved));
   if(capacity<=0)continue;
   const options=[];
   for(const [a,b] of open){
@@ -492,6 +623,10 @@ function goToMissed(key){
 }
 let lastAlertView='';
 function checkAlerts(){
+ if(computedAt!==Math.floor(Date.now()/60000)){
+  distribute();
+  if(tab==='today'&&!A&&!$('dialog[open]')&&!$('.sheet.on')){render();return}
+ }
  const items=missedWork();
  const ids=items.map(alertId);
  const fresh=items.filter(item=>!alertState.sent.includes(alertId(item)));
@@ -542,12 +677,12 @@ document.addEventListener('click',async event=>{
 function recoveryPanel(){
  const items=missedWork();
  const total=items.reduce((sum,i)=>sum+i.minutes,0);
- return `<h2>Reschedule missed work</h2>${desktopControl()}
+ return `${dueList(T(),true)}<h2>Reschedule missed work</h2>${desktopControl()}
  <p class="muted small">Free hours cover the whole day. Suggestions use upcoming gaps outside sleep and reserve time for untimed work.</p>
  ${items.length?`<strong class="debt" data-count="${items.length}">${duration(total)} outstanding</strong>`:'<p>You’re caught up. Unfinished bookings appear here once their scheduled time ends.</p>'}
  ${items.map((item,index)=>`<details class="recovery" data-missed="${esc(item.key)}" ${index===0?'open':''}>
  <summary>${esc(item.name)} · ${duration(item.minutes)} remaining</summary>
- <p class="small">${item.routine?'Locked routine since ':'Scheduled '}${shortDate(item.day)}${item.task&&!item.task.routineId?' · '+esc(item.task.time)+' · '+duration(item.task.worked||0)+' logged of '+duration(item.task.minutes):''}${item.due?' · Due '+esc(item.due):''}</p>
+ <p class="small">${item.routine?'Routine since ':'Scheduled '}${shortDate(item.day)}${item.task&&!item.task.routineId?' · '+esc(item.task.time)+' · '+duration(item.task.worked||0)+' logged of '+duration(item.task.minutes):''}${item.due?' · Due '+esc(item.due):''}</p>
  <div class="options"></div></details>`).join('')}
  `;
 }
@@ -618,7 +753,8 @@ document.addEventListener('click',e=>{
  if(task){
   booked.recoveredRoutine=task.recoveredRoutine;
   booked.recoveredMonth=task.recoveredMonth;
-  if(task.routineId){booked.recoveredRoutine=task.routineId;booked.recoveredMonth=task.day.slice(0,7)}
+  if(task.routineId){booked.recoveredRoutine=task.routineId;booked.recoveredMonth=task.day.slice(0,7);booked.splitFromTimed=true}
+  if(task.routineId&&task.minutes===slot.minutes)(S.omit??=[]).push({rid:task.routineId,date:task.originDay||task.day,single:true});
   task.minutes-=slot.minutes;
   if(task.minutes<=0)S.plannerTasks=S.plannerTasks.filter(t=>t!==task);
  }
@@ -633,7 +769,7 @@ document.addEventListener('click',e=>{
 function miss(r){if(!S.locked)return'';const y=add(T(),-1),y2=add(T(),-2);if(y<from())return'';
  const m1=!off(y,r.id)&&secs(y,r.id)===0,m2=y2>=from()&&!off(y2,r.id)&&secs(y2,r.id)===0;return m1&&m2?'twice':m1?'once':''}
 function streak(r){let n=0;for(let k=add(T(),-1);k>=from();k=add(k,-1)){if(off(k,r.id))continue;if(secs(k,r.id)<r.min*60)break;n++}return n+(secs(T(),r.id)>=r.min*60?1:0)}
-function goalDone(g){let s=0;for(const day in S.log)if(day.startsWith(S.month))for(const r of S.routines)if(r.goal===g.id)s+=(S.log[day][r.id]||0);
+function goalDone(g){let s=(S.paid||[]).filter(p=>p.day.startsWith(S.month)&&p.goalId===g.id).reduce((a,p)=>a+p.minutes*60,0);for(const day in S.log)if(day.startsWith(S.month))for(const r of S.routines)if(r.goal===g.id)s+=(S.log[day][r.id]||0);
  if(A){const r=R(A.rid);if(r&&r.goal===g.id)s+=live()}return s}
 const daysLeft=()=>{const[y,m]=S.month.split('-').map(Number);return new Date(y,m,0).getDate()-new Date().getDate()+1};
 const pct=(a,b)=>Math.min(100,b?a/b*100:0).toFixed(1)+'%';
@@ -651,7 +787,7 @@ function overview(){
  const {entries,goals}=progressData(first,last);
  const linked=eligibleGoals(today).filter(g=>g.months===Number(scope));
  const monthly=scope==='1'&&S.goals.length;
- let goal=entries.reduce((sum,row)=>sum+row[2],0);
+ let goal=entries.reduce((sum,row)=>sum+row[2],0)+(scope==='day'?(reservedDue[today]||0):0);
  let done=entries.reduce((sum,row)=>sum+row[1],0);
  let source='Planned time';
  if(monthly){
@@ -716,6 +852,8 @@ function render(){
  if(S.bin?.some(b=>b.until<=Date.now())){S.bin=S.bin.filter(b=>b.until>Date.now());save()}
  if(document.querySelector('#goals-panel'))showGoals=document.querySelector('#goals-panel').open;
  rollMonth();
+ if(owner&&!S.sample&&S.routines.some(r=>!r.tracked))save();
+ distribute();
  drawStrip();
  document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===tab));
  $('#day-rail').innerHTML=dayRail();
@@ -743,7 +881,7 @@ const paused=(d,key)=>!!d&&(S.breaks||[]).some(b=>d>=b.start&&d<b.end&&(b.key===
 const off=(d,id)=>S.skippedDates?.[d]?.includes(id)||paused(d,'r:'+id)||(S.omit||[]).some(o=>o.rid===id&&d>=o.date&&(!o.single||d===o.date));
 const datedTasks=()=>allBookings().filter(t=>!paused(t.day,scopeOf(t)));
 const flexList=()=>S.inbox.filter(i=>!paused(i.day,'f:'+i.id));
-const toolsRow=()=>`<div class="row manage"><button class="btn sm" data-trip>☀ Trip break</button><button class="btn sm" data-bin>Trash · ${(S.bin||[]).filter(b=>b.until>Date.now()).length}</button></div>${(S.breaks||[]).filter(b=>b.end>T()).map(b=>`<button class="btn sm breaknote" data-trip>${esc(b.name)} · ${b.start>T()?'Starts '+b.start:'Paused'} · Resumes ${b.end}</button>`).join('')}`;
+const toolsRow=()=>`<div class="row manage"><button class="btn sm" data-trip>☀ Planned break</button><button class="btn sm" data-bin>Trash · ${(S.bin||[]).filter(b=>b.until>Date.now()).length}</button></div>${(S.breaks||[]).filter(b=>b.end>T()).map(b=>`<button class="btn sm breaknote" data-trip>${esc(b.name)} · ${b.start>T()?'Starts '+b.start:'Paused'} · Resumes ${b.end}</button>`).join('')}`;
 const box=document.createElement('dialog');
 box.id='manage-box';box.setAttribute('aria-labelledby','manager-title');document.body.append(box);
 function popup(title,body){
@@ -763,20 +901,20 @@ function trip(key='all',date=T()){
  const options=new Map([['all','Whole plan'],...S.routines.map(r=>['r:'+r.id,r.name])]);
  for(const t of allBookings())if(!options.has(scopeOf(t)))options.set(scopeOf(t),t.name+(t.series?' · repeats':' · '+t.day));
  for(const f of S.inbox)if(f.day)options.set('f:'+f.id,f.text+' · '+f.day);
- popup('Trip break',`<form id="vacation" class="ed"><label>Pause<select name="scope">${[...options].map(([k,n])=>`<option value="${esc(k)}" ${k===key?'selected':''}>${esc(n)}</option>`).join('')}</select></label>
+ popup('Planned break',`<form id="vacation" class="ed"><label>Reason for break<select name="reason" required><option value="">Choose a reason</option><option>Travel</option><option>Illness and recovery</option><option>Personal emergency</option></select></label><label>Pause<select name="scope">${[...options].map(([k,n])=>`<option value="${esc(k)}" ${k===key?'selected':''}>${esc(n)}</option>`).join('')}</select></label>
  <div class="grid2"><label>First day off<input required type="date" name="start" min="${T()}" value="${date<T()?T():date}"></label><label>Days off<input required type="number" min="1" max="3650" name="days" value="7"></label></div>
  <div class="row"><button type="button" class="btn sm" data-days="7">7 days</button><button type="button" class="btn sm" data-days="10">10 days</button><button type="button" class="btn sm" data-days="custom">Custom</button></div>
  <p class="breaknote" id="resume-date"></p><small>Skipped dates stay off the schedule. No catch-up debt. One-time tasks won’t move automatically. Goal targets stay unchanged.</small>
  <button class="btn pri">Schedule break</button></form>
  ${(S.breaks||[]).filter(b=>b.end>T()).map(b=>`<div class="binrow"><b>${esc(b.name)}</b><p>${b.start} → resumes ${b.end}</p><button class="btn sm" data-endbreak="${b.id}">${b.start>=T()?'Cancel break':'Resume today'}</button></div>`).join('')}`);
  const f=$('#vacation'),resume=()=>add(f.start.value,+f.days.value);
- f.oninput=()=>$('#resume-date').textContent=f.checkValidity()?'Resumes '+shortDate(resume())+' · '+resume():'Choose a date and whole number of days.';
+ f.oninput=()=>$('#resume-date').textContent=f.start.validity.valid&&f.days.validity.valid?'Resumes '+shortDate(resume())+' · '+resume():'Choose a date and whole number of days.';
  f.oninput();
  f.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{if(b.dataset.days==='custom'){f.days.focus();f.days.select()}else{f.days.value=b.dataset.days;f.oninput()}});
  f.onsubmit=e=>{e.preventDefault();const k=f.scope.value;
  if(A&&f.start.value===T()&&['all','r:'+A.rid].includes(k))return alert('Finish your active timer first.');
  const before=structuredClone(S);
- (S.breaks??=[]).push({id:uid(),name:options.get(k),key:k,start:f.start.value,end:resume()});
+ (S.breaks??=[]).push({id:uid(),name:options.get(k),reason:f.reason.value,key:k,start:f.start.value,end:resume()});
  commitChange(before,'Break scheduled. Resumes '+resume())};
 }
 function binView(){
@@ -812,7 +950,7 @@ function removeChoice(kind,id,date){
  popup(goal?'Delete goal?':'Delete task?',`<b>${esc(name)}</b><div class="pick">${options.map(([v,label,hint],i)=>`<label><input type="radio" name="scope" value="${v}" ${i?'':'checked'}><span>${label}<small>${esc(hint)}</small></span></label>`).join('')}</div>
  <p class="small muted">Recoverable in Trash for 30 days. Focus logs stay in Work history. Booking progress moves with deleted tasks.</p>
  <div class="row"><button class="btn" id="cancel-delete">No</button><button class="btn" id="delete-yes">Yes, delete</button></div>
- ${repeat&&date?`<button class="btn sm" id="trip-instead">Pause for a trip instead</button>`:''}`);
+ ${repeat&&date?`<button class="btn sm" id="trip-instead">Schedule a break instead</button>`:''}`);
  $('#cancel-delete').onclick=()=>box.close();
  if($('#trip-instead'))$('#trip-instead').onclick=()=>trip(rid?'r:'+rid:scopeOf(item),date);
  $('#delete-yes').onclick=()=>{
@@ -995,10 +1133,10 @@ function totals(day,exclude){
  const occupied=busy.filter(Boolean).length;
  const lost=busy.filter((value,i)=>value&&asleep[i]).length;
  const sleepLeft=asleep.filter(Boolean).length-lost;
- const floating=floatingRoutines(day).reduce((sum,r)=>sum+(day===T()?target(r)/60:r.min),0)
+ const floating=(reservedDue[day]||0)+floatingRoutines(day).reduce((sum,r)=>sum+r.min,0)
    +flexList().filter(i=>i.day===day).reduce((sum,i)=>sum+i.min,0);
  const balance=1440-occupied-sleepLeft-floating;
- return {free:Math.max(0,balance),over:Math.max(0,-balance),sleepLeft,occupied,floating,lost,overlap:booked-occupied};
+ return {free:Math.max(0,balance),over:Math.max(0,-balance),sleepLeft,occupied,floating,lost,available:start=>busy.reduce((n,b,i)=>n+Number(i>=start&&!b&&!asleep[i]),0),overlap:booked-occupied};
 }
 function summary(day){
  const t=totals(day);
@@ -1021,7 +1159,7 @@ function periodCard(label,first,last){
  for(const t of flexList())if(t.day>=first&&t.day<last)planned+=t.min;
 
  for(let day=first;day<last;day=add(day,1)){
-  planned+=floatingRoutines(day).reduce((sum,r)=>sum+(day===T()?target(r)/60:r.min),0);
+  planned+=(reservedDue[day]||0)+floatingRoutines(day).reduce((sum,r)=>sum+r.min,0);
  }
  const total=calendarDays*1440;
  const sl=S.sleepPlan||{bed:'23:00',wake:'07:00'};
@@ -1128,16 +1266,16 @@ function vPlanner(){
   const routines=floatingRoutines(day);
   const n=tasks.length+flex.length+routines.length;
   count+=n;
-  minutes+=tasks.reduce((a,t)=>a+t.minutes,0)+flex.reduce((a,t)=>a+t.min,0)+routines.reduce((a,r)=>a+(day===T()?target(r)/60:r.min),0);
+  minutes+=tasks.reduce((a,t)=>a+t.minutes,0)+flex.reduce((a,t)=>a+t.min,0)+routines.reduce((a,r)=>a+r.min,0)+(reservedDue[day]||0);
   rows+=`<section class="agenda-strip ${day===selectedDay?'selected':''}"><header><b>${shortDate(day)}</b><small>${duration(totals(day).free)} free</small><button class="plus" aria-label="Add task on ${shortDate(day)}" data-kind="new" data-day="${day}">+</button></header><div class="pills">
   ${tasks.map(t=>plannerChip('scheduled',t.id,t.name,t.time+' · '+duration(t.minutes),day,t.category||'Personal')).join('')}
-  ${routines.map(r=>plannerChip('routine',r.id,r.name,duration(day===T()?target(r)/60:r.min),day,'Routine')).join('')}
+  ${routines.map(r=>plannerChip('routine',r.id,r.name,duration(r.min)+' planned',day,'Routine')).join('')}
   ${flex.map(t=>plannerChip('flex',t.id,t.text,duration(t.min),day,'Flex')).join('')}
-  ${n?'':'<small class="muted">Open day</small>'}</div></section>`;
+  ${n||reservedDue[day]?'':'<small class="muted">Open day</small>'}</div>${loadPlan.filter(g=>g.parts[day]).map(g=>`<button class="dueDay" data-tab="recovery">${esc(g.name)} · +${duration(g.parts[day])} due</button>`).join('')}</section>`;
  }
  const year=selectedDay.slice(0,4), monthStart=selectedDay.slice(0,8)+'01',weekStart=add(selectedDay,-((weekday+6)%7));
  const nextMonth=add(monthStart,new Date(Number(year),Number(selectedDay.slice(5,7)),0).getDate());
- return `<div class="planner-wide"><h2>Schedule planner</h2>${toolsRow()}${yearControl(selectedDay)}<div class="capacity-cards">${periodCard('Week',weekStart,add(weekStart,7))}${periodCard('Month',monthStart,nextMonth)}${periodCard(year,year+'-01-01',(Number(year)+1)+'-01-01')}</div><div class="planner-columns"><section><label>Selected day<input type="date" id="plan-day" value="${selectedDay}" required></label>
+ return `<div class="planner-wide"><h2>Schedule planner</h2>${toolsRow()}${dueList(T(),true)}${yearControl(selectedDay)}<div class="capacity-cards">${periodCard('Week',weekStart,add(weekStart,7))}${periodCard('Month',monthStart,nextMonth)}${periodCard(year,year+'-01-01',(Number(year)+1)+'-01-01')}</div><div class="planner-columns"><section><label>Selected day<input type="date" id="plan-day" value="${selectedDay}" required></label>
  <details class="agenda-day"><summary>Daily time budget</summary>${summary(selectedDay)}
  <details class="agenda-day"><summary>Sleep window · ${sl.bed} – ${sl.wake}</summary><form id="sleep-form" class="row"><label>Bedtime<input type="time" name="bed" value="${sl.bed}" required></label><label>Wake time<input type="time" name="wake" value="${sl.wake}" required></label><button class="btn">Save daily window</button></form></details></details>
  </section><details class="agenda-day" id="goals-panel" ${showGoals?'open':''}><summary>Goal budgets · ${horizonNames[goalMonths]}</summary>${annualGoals()}</details><aside><div class="agenda-head"><h3>Agenda</h3><button class="plus" data-kind="new" data-day="${selectedDay}" aria-label="Add task">+</button></div><details id="task-drawer" class="agenda-day" ${listOpen?'open':''}><summary>Task agenda</summary><div class="row">${['week','month'].map(p=>`<button class="btn sm" data-period="${p}" aria-pressed="${period===p}">${p==='week'?'Week':'Month'}</button>`).join('')}</div>
@@ -1167,7 +1305,7 @@ document.addEventListener('submit',e=>{
   if(!f.name.trim()){toast('Enter a task name.');return}
   const task={id:editId||uid(),name:f.name.trim(),day:f.day,time:f.time,goalId:f.goalId,worked:Number(f.worked)||0,minutes:Number(f.minutes),category:f.category,deadline:f.deadline};
   const old=datedTasks().find(t=>t.id===editId);
-  if(old?.recoveredRoutine){task.recoveredRoutine=old.recoveredRoutine;task.recoveredMonth=old.recoveredMonth}
+  if(old?.recoveredRoutine){task.splitFromTimed=old.splitFromTimed;task.recoveredRoutine=old.recoveredRoutine;task.recoveredMonth=old.recoveredMonth}
   if(old?.routineId||origin?.kind==='routine'){task.routineId=old?.routineId||origin.id;task.originDay=old?.originDay||origin.day}
   const bookings=allBookings().filter(t=>t.id!==editId);
   const repeats=f.frequency&&f.frequency!=='once';
@@ -1292,7 +1430,7 @@ function progressData(first,last){
   const ids=new Set([...planned.keys(),...Object.keys(S.log[date]||{})]);
   for(const id of ids){
    const r=planned.get(id);
-   const minutes=r?(date===T()?target(r)/60:r.min):0;
+   const minutes=r?r.min:0;
    const worked=datedTasks().some(t=>t.routineId===id&&t.day===date)?0:secs(date,id)/60;
    if(!minutes&&!worked)continue;
    record(date,worked,minutes);
@@ -1304,6 +1442,7 @@ function progressData(first,last){
  }
  entries.push(...routineRows.values());
  for(const i of flexList())if(inRange(i.day)){record(i.day,i.done?i.min:0,i.min);entries.push([i.text,i.done?i.min:0,i.min])}
+ for(const p of S.paid||[])if(inRange(p.day)){record(p.day,p.minutes,0);entries.push([p.name+' · Due',p.minutes,0]);if(p.goalId)goals.set(p.goalId,(goals.get(p.goalId)||0)+p.minutes)}
  return {entries,goals,days};
 }
 document.addEventListener('click',e=>{if(e.target.dataset.progress){progressPeriod=e.target.dataset.progress;
@@ -1345,7 +1484,7 @@ function dayRail(){
  <h2>Time budget</h2><div class="budget-bar">${[['sleep',budget.sleepLeft],['scheduled',budget.occupied+budget.floating],['free',budget.free]].map(([key,n])=>`<i ${key==='free'?'data-tab="recovery"':''} class="${key}" title="${duration(n)}" style="width:${n/14.4}%"></i>`).join('')}</div>
  <div class="legend"><span>${duration(budget.sleepLeft)}<br>Sleep</span><span>${duration(budget.occupied+budget.floating)}<br>Planned</span><button class="free-link" data-tab="recovery">${duration(budget.free)}<br>Free ↗</button></div>
  ${budget.over||budget.overlap||budget.lost?`<p class="amber">${duration(budget.over)} over · ${duration(budget.overlap)} overlap · ${duration(budget.lost)} sleep lost</p>`:''}
- <h2>Schedule</h2>${agendaEntries().map(t=>`<button class="timeline" data-kind="${t.kind}" data-key="${esc(t.id)}" data-day="${day}"><small>${esc(t.time||'Flex')}</small><strong>${esc(t.name)}</strong></button>`).join('')||'<p>No tasks yet.</p>'}`;
+ ${dueList(day)}<h2>Schedule</h2>${agendaEntries().map(t=>`<button class="timeline" data-kind="${t.kind}" data-key="${esc(t.id)}" data-day="${day}"><small>${esc(t.time||'Flex')}</small><strong>${esc(t.name)}</strong></button>`).join('')||'<p>No tasks yet.</p>'}`;
 }
 function vSleep(){
  const sl=S.sleepPlan||{bed:'23:00',wake:'07:00'};
@@ -1500,7 +1639,7 @@ function vInbox(){
 
 let logDay=T();
 function workRows(){
- const list=[];
+ const list=(S.paid||[]).filter(p=>p.day===logDay).map(p=>({name:p.name,label:'Due time',seconds:p.minutes*60,paid:p,goal:p.goalId}));
  for(const [id,total] of Object.entries(S.log[logDay]||{})){
   if(!total)continue;
   const r=(S.pastPlans?.[logDay.slice(0,7)]||S.routines).find(x=>x.id===id);
@@ -1542,7 +1681,10 @@ document.addEventListener('click',e=>{
   if(n>(x.task?x.task.minutes*60:86400))return toast('Time exceeds the allowed duration.');
  }
  if(n===x.seconds||!confirm(x.name+' · '+logDay+'\nChange this entry from '+Math.floor(x.seconds/60)+'m '+x.seconds%60+'s to '+Math.floor(n/60)+'m '+n%60+'s? Your schedule stays in place.'))return;
- if(x.task)x.task.worked=n/60;
+ if(x.paid){
+  if(n%60||n>x.seconds)return toast('Reduce in whole minutes. Use Due to add more.');
+  if(n)x.paid.minutes=n/60;else S.paid=S.paid.filter(p=>p!==x.paid)
+ }else if(x.task)x.task.worked=n/60;
  else{
   S.log[logDay][x.id]+=n-x.seconds;
   if(x.session){if(n)x.session.seconds=n;else S.sessions=S.sessions.filter(y=>y!==x.session)}
@@ -1554,7 +1696,7 @@ function vReview(){
  const rows=S.routines.filter(r=>!off(t,r.id)).map(r=>{const s=secs(t,r.id),g=target(r);P+=g;D+=Math.min(s,g);return `<tr><td>${esc(r.name)}</td><td class="n">${fm(g)}</td><td class="n">${fm(s)}</td><td class="n" style="color:${s>=g?'var(--good)':'var(--mute)'}">${s>=g?'Done':'Short'}</td></tr>`}).join('');
  let wp=0,wd=0;for(let k=add(t,-6);k<=t;k=add(k,1)){if(k<from())continue;for(const r of S.routines){if(off(k,r.id))continue;wp+=r.min*60;wd+=Math.min(secs(k,r.id),r.min*60)}}
  const hon=wp?Math.round(wd/wp*100):null,short=D<P;
- return `<h2>Tonight's review</h2>${logView()}<table><thead><tr><th>Routine</th><th class="n">Plan</th><th class="n">Done</th><th class="n"></th></tr></thead><tbody>${rows}</tbody></table>
+ return `<h2>Tonight's review</h2>${breakHistory()}${logView()}<table><thead><tr><th>Routine</th><th class="n">Plan</th><th class="n">Done</th><th class="n"></th></tr></thead><tbody>${rows}</tbody></table>
  <p><strong>${fm(D)} of ${fm(P)}</strong> done today.${hon!==null?` This week you hit <strong>${hon}%</strong> of your plan${hon<60?'. If that keeps happening, plan less next month, not more.':hon>=80?'. Solid.':'.'}`:''}</p>
  ${short?`<div class="f"><label for="fx">Forgive, then fix: what got in the way, and what's the if-then for next time?</label><textarea id="fx" rows="3" placeholder="I scrolled after dinner. If I finish dinner, then my phone goes in the other room.">${esc(rv.fix||'')}</textarea></div>`:''}
  <div class="f"><label for="top">Tomorrow's top 3</label><textarea id="top" rows="3">${esc(rv.top||'')}</textarea></div>
@@ -1582,7 +1724,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-a],[data-t
  else if(a==='today'){const i=S.inbox.find(x=>x.id===id);i.day=T();save();render()}
  else if(a==='addg'){S.goals.push({id:uid(),name:'New goal',hours:10});save();render();openLastCard(S.goals.at(-1).id)}
  else if(a==='delg')removeChoice('goal',id);
- else if(a==='addr'){S.routines.push({id:uid(),name:'New routine',min:30,goal:'',win:'',ifthen:''});save();render();openLastCard(S.routines.at(-1).id)}
+ else if(a==='addr'){S.routines.push({id:uid(),tracked:T(),name:'New routine',min:30,goal:'',win:'',ifthen:''});save();render();openLastCard(S.routines.at(-1).id)}
  else if(a==='delr')removeChoice('routine',id);
  else if(a==='lock'){if(!S.routines.length){toast('Add at least one routine first.');return}S.locked=true;S.lockedAt=T();fresh=false;save();tab='today';render();toast('Month locked. Now it\'s just: press start.')}
  else if(a==='unlock'){const w=($('#why').value||'').trim();if(w.length<10){toast('Write a real reason first (at least a sentence).');return}S.locked=false;S.unlocks++;S.unlockWhy=w;save();render()}
