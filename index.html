@@ -324,7 +324,7 @@ sign.onsubmit=async e=>{
   const response=await fetch('/owner-login',{method:'POST',headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error',signal:attempt.signal});
   const data=await response.json();
   if(!gate.open)return;
-  if(response.status===503&&data.code==='setup'){problem.textContent='Set FOCUS_ADMIN_PASSWORD in Vercel Production to at least 16 characters, then redeploy.';return}
+  if(response.status===503&&data.code==='setup'){problem.textContent='Set a nonempty FOCUS_ADMIN_PASSWORD in Vercel Production, then redeploy.';return}
   if(!response.ok||data.code!=='unlocked'){problem.textContent='Unable to sign in. Check your password.';secret.focus();return}
   const plan=JSON.parse(localStorage.getItem('focus.state')||'null')||sample();
   const active=JSON.parse(localStorage.getItem('focus.active')||'null');
